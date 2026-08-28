@@ -1,26 +1,94 @@
+/* app/globals.css */
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
+/* ─────────────────────────────────────────────────────────────────────────────
+   Screen chrome
+   Grey surround behind the A4 page cards.
+───────────────────────────────────────────────────────────────────────────── */
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: #d1d5db;
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   @page — hardcoded here rather than injected dynamically.
+   Chrome's print pipeline reliably reads @page only from static stylesheets.
+   Dynamic injection via useEffect is unreliable for @page in Chromium.
+
+   margin: 0  — the Page component's own padding IS the document margin.
+                 The padding is 20mm on screen and stays 20mm in print.
+                 No @page margin needed on top of that.
+   size       — hardcoded A4. If Letter support is needed later, this moves
+                 back to dynamic injection once the @page reliability issue
+                 is solved, or becomes a build-time env variable.
+───────────────────────────────────────────────────────────────────────────── */
+
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   Print overrides
+   The approach is WYSIWYG: print what the screen shows, just strip the
+   screen chrome (grey surround, card shadows, inter-page gaps).
+   The Page component's padding provides the margin — it is NOT zeroed out.
+───────────────────────────────────────────────────────────────────────────── */
+
+@media print {
+  /* Required for code block backgrounds, any tinted regions. Without this,
+     browsers strip background colors and the document looks broken. */
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Strip the grey screen surround */
+  body {
+    background: white !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Strip the document page's <main> screen padding (py-10 class) */
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    min-height: 0 !important;
+  }
+
+  /* DocumentRoot wrapper */
+  .pdf-document {
+    padding: 0 !important;
+  }
+
+  /* The print button and any other screen-only UI */
+  .no-print {
+    display: none !important;
+  }
+
+  /* A4 page cards:
+       - padding is KEPT — it is the document margin (20mm on screen = 20mm on paper)
+       - margin is removed — no gap between pages (was 32px on screen)
+       - screen decorations stripped: shadow, border-radius
+       - break-after: page — each card = one printed page */
+  .pdf-page {
+    margin: 0 !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  /* Last page: no trailing blank page */
+  .pdf-page:last-of-type {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
 }

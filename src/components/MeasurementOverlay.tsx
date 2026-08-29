@@ -4,36 +4,66 @@
 import { useEffect, useState } from 'react';
 import { measuredValues } from '@/src/lib/measured-values';
 
-/**
- * MeasurementOverlay — auto-scans DOM, measures all PDF components.
- * Shows actual vs. estimated heights with color coding.
- * Green = match (±2px), Yellow = minor diff (±4px), Red = significant error
- *
- * Only measures STRUCTURAL components (h1-h4, p, ul, ol, pre, hr).
- * Skips nested elements to avoid double-counting.
- */
-
-interface MeasuredComponent {
+interface LeafComponent {
   name: string;
   type: string;
   actualPx: number;
   estimatedPx: number;
   deltaPx: number;
-  percentError: number;
   match: boolean;
   element: HTMLElement;
-  pageNumber: number;
 }
 
-interface GroupedMeasurements {
-  [key: string]: MeasuredComponent[];
+interface SectionComponent {
+  id: string;
+  name: string;
+  totalActualPx: number;
+  paddingTopPx: number;
+  paddingBottomPx: number;
+  marginBottomPx: number;
+  leafElements: LeafComponent[];
 }
 
 interface PageCapacity {
   pageNumber: number;
-  usedPx: number;
+  contentUsedPx: number;
+  marginsUsedPx: number;
+  totalUsedPx: number;
   leftPx: number;
-  components: MeasuredComponent[];
+  sections: SectionComponent[];
+  unsectionedLeafs: LeafComponent[];
+}
+
+function getElementSpacing(element: HTMLElement) {
+  const style = window.getComputedStyle(element);
+  return {
+    paddingTop: parseFloat(style.paddingTop) || 0,
+    paddingBottom: parseFloat(style.paddingBottom) || 0,
+    marginTop: parseFloat(style.marginTop) || 0,
+    marginBottom: parseFloat(style.marginBottom) || 0,
+    lineHeight: parseFloat(style.lineHeight) || 20,
+  };
+}
+
+function getExactLineCount(element: HTMLElement): number {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  const rects = range.getClientRects();
+  if (rects.length === 0) return 1;
+
+  let lines = 0;
+  let lastTop = -1;
+  
+  for (let i = 0; i < rects.length; i++) {
+    const rect = rects.item(i);
+    if (rect && rect.width > 0 && rect.height > 0) {
+      if (lastTop === -1 || Math.abs(rect.top - lastTop) > 4) {
+        lines++;
+        lastTop = rect.top;
+      }
+    }
+  }
+  return Math.max(1, lines);
 }
 
 function identifyComponent(element: HTMLElement): { type: string; name: string } | null {
@@ -46,38 +76,38 @@ function identifyComponent(element: HTMLElement): { type: string; name: string }
 
   if (tag === 'p') {
     const text = element.textContent || '';
-    const charCount = text.length;
-    const lines = Math.ceil(charCount / 82);
+    const lines = getExactLineCount(element);
     return {
       type: 'paragraph',
-      name: `Paragraph (${charCount} chars, ~${lines} line${lines > 1 ? 's' : ''})`,
+      name: `p (${text.length} chars, ${lines} line${lines > 1 ? 's' : ''})`,
     };
   }
 
   if (tag === 'ul') {
     const items = element.querySelectorAll('li').length;
-    return { type: 'bullet-list', name: `BulletList (${items} items)` };
+    return { type: 'bullet-list', name: `ul (${items} items)` };
   }
 
   if (tag === 'ol') {
     const items = element.querySelectorAll('li').length;
-    return { type: 'numbered-list', name: `NumberedList (${items} items)` };
+    return { type: 'numbered-list', name: `ol (${items} items)` };
   }
 
   if (tag === 'pre') {
     const lines = (element.textContent || '').split('\n').filter((l) => l.trim()).length;
-    return { type: 'code-block', name: `CodeBlock (${lines} lines)` };
+    return { type: 'code-block', name: `pre (${lines} lines)` };
   }
 
   if (tag === 'hr') {
-    return { type: 'divider', name: 'Divider' };
+    return { type: 'divider', name: 'hr (divider)' };
   }
 
   return null;
 }
 
-function estimateComponentHeight(element: HTMLElement, type: string, theme: 'technical' = 'technical'): number {
-  const m = measuredValues[theme];
+function estimateComponentHeight(element: HTMLElement, type: string): number {
+  const m = measuredValues.technical;
+  const spacing = getElementSpacing(element);
 
   if (type === 'h1') return m.headings.h1;
   if (type === 'h2') return m.headings.h2;
@@ -85,27 +115,23 @@ function estimateComponentHeight(element: HTMLElement, type: string, theme: 'tec
   if (type === 'h4') return m.headings.h4;
 
   if (type === 'paragraph') {
-    const text = element.textContent || '';
-    const lines = Math.ceil(text.length / m.typography.charsPerLine);
-    if (lines === 1) return m.paragraph.singleLineHeightPx;
-    if (lines === 2) return m.paragraph.doubleLineHeightPx;
-    if (lines === 3) return m.paragraph.tripleLineHeightPx;
-    return m.paragraph.quadLineHeightPx;
+    const lines = getExactLineCount(element);
+    return Math.round(lines * spacing.lineHeight + spacing.marginTop + spacing.marginBottom);
   }
 
-  if (type === 'bullet-list') {
-    const items = element.querySelectorAll('li').length;
-    return items * m.lists.bulletPerItemPx + m.lists.bulletBaseMarginPx;
-  }
-
-  if (type === 'numbered-list') {
-    const items = element.querySelectorAll('li').length;
-    return items * m.lists.numberedPerItemPx + m.lists.numberedBaseMarginPx;
+  if (type === 'bullet-list' || type === 'numbered-list') {
+    const items = Array.from(element.querySelectorAll('li'));
+    let totalHeight = spacing.marginTop + spacing.marginBottom;
+    items.forEach((item) => {
+      const itemLines = getExactLineCount(item as HTMLElement);
+      totalHeight += itemLines * spacing.lineHeight;
+    });
+    return Math.round(totalHeight);
   }
 
   if (type === 'code-block') {
     const lines = (element.textContent || '').split('\n').filter((l) => l.trim()).length;
-    return lines * m.code.lineHeightPx + m.code.overheadPx;
+    return Math.round(lines * spacing.lineHeight + spacing.paddingTop + spacing.paddingBottom);
   }
 
   if (type === 'divider') return m.divider.heightPx;
@@ -114,95 +140,163 @@ function estimateComponentHeight(element: HTMLElement, type: string, theme: 'tec
 }
 
 export function MeasurementOverlay(): React.JSX.Element {
-  const [measurements, setMeasurements] = useState<MeasuredComponent[]>([]);
   const [pageCapacities, setPageCapacities] = useState<PageCapacity[]>([]);
   const [isOpen, setIsOpen] = useState<boolean>(true);
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [copied, setCopied] = useState<boolean>(false);
+
+  const pageMargins = { top: 10, bottom: 20 };
+  const totalPageMarginsPx = pageMargins.top + pageMargins.bottom;
+  const pageHeightPx = measuredValues.technical.page.usableHeightPx;
 
   useEffect(() => {
     const scan = (): void => {
-      const measured: MeasuredComponent[] = [];
-      const capacities: Map<number, PageCapacity> = new Map();
-
+      const capacities: PageCapacity[] = [];
       const pages = document.querySelectorAll('.pdf-page');
-      const pageHeightPx = measuredValues.technical.page.usableHeightPx;
 
       pages.forEach((pageEl, pageIdx) => {
         const pageNumber = pageIdx + 1;
         const capacity: PageCapacity = {
           pageNumber,
-          usedPx: 0,
+          contentUsedPx: 0,
+          marginsUsedPx: totalPageMarginsPx,
+          totalUsedPx: 0,
           leftPx: pageHeightPx,
-          components: [],
+          sections: [],
+          unsectionedLeafs: [],
         };
 
-        // Only measure direct structural children of .pdf-page
-        // This avoids double-counting nested elements
-        const structuralTags = new Set(['H1', 'H2', 'H3', 'H4', 'P', 'UL', 'OL', 'PRE', 'HR', 'DIV']);
-        const elements = pageEl.querySelectorAll('h1, h2, h3, h4, p, ul, ol, pre, hr');
+        const sectionElements = pageEl.querySelectorAll('.pdf-section, .break-inside-avoid');
 
-        elements.forEach((el) => {
-          const htmlEl = el as HTMLElement;
-          const identification = identifyComponent(htmlEl);
+        sectionElements.forEach((secEl, secIdx) => {
+          const htmlSecEl = secEl as HTMLElement;
+          const spacing = getElementSpacing(htmlSecEl);
+          const totalActualPx = htmlSecEl.getBoundingClientRect().height + spacing.marginBottom;
 
-          if (!identification) return;
-
-          const actualPx = htmlEl.offsetHeight;
-          const estimatedPx = estimateComponentHeight(htmlEl, identification.type, 'technical');
-          const deltaPx = actualPx - estimatedPx;
-          const percentError = ((deltaPx / estimatedPx) * 100).toFixed(1);
-          const match = Math.abs(deltaPx) <= 2;
-
-          const m: MeasuredComponent = {
-            name: identification.name,
-            type: identification.type,
-            actualPx,
-            estimatedPx,
-            deltaPx,
-            percentError: parseFloat(percentError),
-            match,
-            element: htmlEl,
-            pageNumber,
+          const sectionObj: SectionComponent = {
+            id: `p${pageNumber}-s${secIdx}`,
+            name: htmlSecEl.querySelector('h2, h3, h4')?.textContent?.trim() || `Section #${secIdx + 1}`,
+            totalActualPx,
+            paddingTopPx: spacing.paddingTop,
+            paddingBottomPx: spacing.paddingBottom,
+            marginBottomPx: spacing.marginBottom,
+            leafElements: [],
           };
 
-          measured.push(m);
-          capacity.components.push(m);
-          capacity.usedPx += actualPx;
+          const leafElements = htmlSecEl.querySelectorAll('h1, h2, h3, h4, p, ul, ol, pre, hr');
+          leafElements.forEach((leafEl) => {
+            const htmlLeaf = leafEl as HTMLElement;
+            const ident = identifyComponent(htmlLeaf);
+            if (!ident) return;
+
+            const leafSpacing = getElementSpacing(htmlLeaf);
+            const actualPx = htmlLeaf.getBoundingClientRect().height + leafSpacing.marginBottom;
+            const estimatedPx = estimateComponentHeight(htmlLeaf, ident.type);
+            const deltaPx = Math.round(actualPx - estimatedPx);
+
+            sectionObj.leafElements.push({
+              name: ident.name,
+              type: ident.type,
+              actualPx: Math.round(actualPx),
+              estimatedPx: Math.round(estimatedPx),
+              deltaPx,
+              match: Math.abs(deltaPx) <= 3,
+              element: htmlLeaf,
+            });
+          });
+
+          capacity.sections.push(sectionObj);
+          capacity.contentUsedPx += totalActualPx;
         });
 
-        capacity.leftPx = Math.max(0, pageHeightPx - capacity.usedPx);
-        capacities.set(pageNumber, capacity);
+        const allLeafs = pageEl.querySelectorAll('h1, h2, h3, h4, p, ul, ol, pre, hr');
+        allLeafs.forEach((leafEl) => {
+          const htmlLeaf = leafEl as HTMLElement;
+          if (htmlLeaf.closest('.pdf-section, .break-inside-avoid')) return;
+
+          const ident = identifyComponent(htmlLeaf);
+          if (!ident) return;
+
+          const leafSpacing = getElementSpacing(htmlLeaf);
+          const actualPx = htmlLeaf.getBoundingClientRect().height + leafSpacing.marginBottom;
+          const estimatedPx = estimateComponentHeight(htmlLeaf, ident.type);
+          const deltaPx = Math.round(actualPx - estimatedPx);
+
+          capacity.unsectionedLeafs.push({
+            name: ident.name,
+            type: ident.type,
+            actualPx: Math.round(actualPx),
+            estimatedPx: Math.round(estimatedPx),
+            deltaPx,
+            match: Math.abs(deltaPx) <= 3,
+            element: htmlLeaf,
+          });
+
+          capacity.contentUsedPx += actualPx;
+        });
+
+        capacity.contentUsedPx = Math.round(capacity.contentUsedPx);
+        capacity.totalUsedPx = capacity.contentUsedPx + capacity.marginsUsedPx;
+        capacity.leftPx = pageHeightPx - capacity.totalUsedPx;
+        capacities.push(capacity);
       });
 
-      setMeasurements(measured);
-      setPageCapacities(Array.from(capacities.values()));
+      setPageCapacities(capacities);
     };
 
     scan();
     const interval = setInterval(scan, 500);
     return () => clearInterval(interval);
-  }, []);
+  }, [pageHeightPx, totalPageMarginsPx]);
 
-  const exportData = (): void => {
+  const toggleSection = (id: string) => {
+    setCollapsedSections((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const copyAsJSON = (): void => {
     const data = {
       timestamp: new Date().toISOString(),
-      pageCapacities,
-      measurements,
-      summary: {
-        totalMeasured: measurements.length,
-        totalMatches: measurements.filter((m) => m.match).length,
-        totalErrors: measurements.filter((m) => !m.match).length,
-      },
+      pageHeightPx,
+      pages: pageCapacities.map((p) => ({
+        pageNumber: p.pageNumber,
+        summary: {
+          contentUsedPx: p.contentUsedPx,
+          marginsUsedPx: p.marginsUsedPx,
+          totalUsedPx: p.totalUsedPx,
+          remainingPx: p.leftPx,
+        },
+        sections: p.sections.map((s) => ({
+          name: s.name,
+          boxModel: {
+            totalActualPx: s.totalActualPx,
+            paddingTopPx: s.paddingTopPx,
+            paddingBottomPx: s.paddingBottomPx,
+            marginBottomPx: s.marginBottomPx,
+          },
+          leafElements: s.leafElements.map((l) => ({
+            name: l.name,
+            type: l.type,
+            actualPx: l.actualPx,
+            estimatedPx: l.estimatedPx,
+            deltaPx: l.deltaPx,
+            match: l.match,
+          })),
+        })),
+        unsectionedLeafs: p.unsectionedLeafs.map((l) => ({
+          name: l.name,
+          type: l.type,
+          actualPx: l.actualPx,
+          estimatedPx: l.estimatedPx,
+          deltaPx: l.deltaPx,
+          match: l.match,
+        })),
+      })),
     };
 
-    const json = JSON.stringify(data, null, 2);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `measurements-${new Date().toISOString().split('T')[0]}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    navigator.clipboard.writeText(JSON.stringify(data, null, 2)).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
   };
 
   if (!isOpen) {
@@ -226,37 +320,10 @@ export function MeasurementOverlay(): React.JSX.Element {
           zIndex: 9999,
         }}
       >
-        📐 Measurements ({measurements.length})
+        📐 Hierarchy Inspector ({pageCapacities.length} Pages)
       </button>
     );
   }
-
-  const matchCount = measurements.filter((m) => m.match).length;
-  const errorCount = measurements.filter((m) => !m.match).length;
-
-  const getRowColor = (m: MeasuredComponent): string => {
-    if (m.match) return '#ECFDF5';
-    if (Math.abs(m.deltaPx) <= 4) return '#FEF3C7';
-    return '#FEE2E2';
-  };
-
-  const getTextColor = (m: MeasuredComponent): string => {
-    if (m.match) return '#065F46';
-    if (Math.abs(m.deltaPx) <= 4) return '#92400E';
-    return '#991B1B';
-  };
-
-  const typeLabels: Record<string, string> = {
-    'h1': 'Heading 1',
-    'h2': 'Heading 2',
-    'h3': 'Heading 3',
-    'h4': 'Heading 4',
-    'paragraph': 'Paragraph',
-    'bullet-list': 'Bullet List',
-    'numbered-list': 'Numbered List',
-    'code-block': 'Code Block',
-    'divider': 'Divider',
-  };
 
   return (
     <div
@@ -265,8 +332,8 @@ export function MeasurementOverlay(): React.JSX.Element {
         position: 'fixed',
         bottom: '16px',
         right: '16px',
-        width: '460px',
-        maxHeight: '85vh',
+        width: '520px',
+        maxHeight: '88vh',
         background: '#FFFFFF',
         border: '1px solid #E5E7EB',
         borderRadius: '8px',
@@ -277,7 +344,6 @@ export function MeasurementOverlay(): React.JSX.Element {
         fontFamily: 'system-ui, sans-serif',
       }}
     >
-      {/* Header */}
       <div
         style={{
           padding: '12px 16px',
@@ -287,213 +353,191 @@ export function MeasurementOverlay(): React.JSX.Element {
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          borderBottom: '1px solid #374151',
         }}
       >
         <div style={{ fontSize: '13px', fontWeight: '600' }}>
-          📐 Measurements ({matchCount} ✓ / {errorCount} ✗)
+          📐 Page → Section → Element Tree
         </div>
         <button
           type="button"
           onClick={() => setIsOpen(false)}
-          style={{
-            background: 'none',
-            border: 'none',
-            color: '#F9FAFB',
-            cursor: 'pointer',
-            fontSize: '16px',
-            padding: '0',
-          }}
+          style={{ background: 'none', border: 'none', color: '#F9FAFB', cursor: 'pointer', fontSize: '16px' }}
         >
           ✕
         </button>
       </div>
 
-      {/* Page Capacity Info */}
-      {pageCapacities.length > 0 && (
-        <div
-          style={{
-            padding: '10px 16px',
-            background: '#F9FAFB',
-            borderBottom: '1px solid #E5E7EB',
-            fontSize: '11px',
-          }}
-        >
-          {pageCapacities.map((cap) => {
-            const percentUsed = Math.round((cap.usedPx / (cap.usedPx + cap.leftPx)) * 100);
-            const isOverflow = cap.leftPx < 0;
+      <div style={{ flex: 1, overflow: 'auto', padding: '12px' }}>
+        {pageCapacities.map((page) => {
+          const isOverflow = page.leftPx < 0;
 
-            return (
+          return (
+            <div
+              key={page.pageNumber}
+              style={{
+                marginBottom: '16px',
+                border: `2px solid ${isOverflow ? '#DC2626' : '#3B82F6'}`,
+                borderRadius: '6px',
+                background: '#FAFAFA',
+                overflow: 'hidden',
+              }}
+            >
               <div
-                key={cap.pageNumber}
                 style={{
-                  marginBottom: cap === pageCapacities[pageCapacities.length - 1] ? 0 : '6px',
-                  padding: '6px 0',
-                  color: isOverflow ? '#991B1B' : '#374151',
-                  fontWeight: isOverflow ? '600' : '400',
+                  padding: '8px 12px',
+                  background: isOverflow ? '#FEE2E2' : '#EFF6FF',
+                  color: isOverflow ? '#991B1B' : '#1E40AF',
+                  fontSize: '12px',
+                  fontWeight: '700',
+                  borderBottom: '1px solid #DBEAFE',
+                  display: 'flex',
+                  justifyContent: 'space-between',
                 }}
               >
-                Page {cap.pageNumber}: {cap.usedPx}/971px used ({percentUsed}%)
-                {isOverflow && (
-                  <span style={{ color: '#991B1B' }}>
-                    {' '}
-                    ⚠️ Overflow by {Math.abs(cap.leftPx)}px
-                  </span>
-                )}
+                <span>📄 PAGE {page.pageNumber}</span>
+                <span>
+                  {page.totalUsedPx}/{pageHeightPx}px ({page.leftPx < 0 ? `Overflow ${Math.abs(page.leftPx)}px` : `${page.leftPx}px remaining`})
+                </span>
               </div>
-            );
-          })}
-        </div>
-      )}
 
-      {/* Measurements Content */}
-      <div
-        style={{
-          flex: 1,
-          overflow: 'auto',
-          padding: '12px',
-        }}
-      >
-        {measurements.length === 0 ? (
-          <p style={{ fontSize: '12px', color: '#6B7280', margin: '0', padding: '16px 0', textAlign: 'center' }}>
-            Scanning components...
-          </p>
-        ) : (
-          Object.entries(
-            measurements.reduce(
-              (acc, m, idx) => {
-                if (!acc[m.type]) acc[m.type] = [];
-                acc[m.type]!.push({ ...m, idx });
-                return acc;
-              },
-              {} as Record<string, (MeasuredComponent & { idx: number })[]>,
-            ),
-          ).map(([type, items]) => {
-            const avgDelta = items.reduce((sum, m) => sum + m.deltaPx, 0) / items.length;
+              <div style={{ padding: '8px' }}>
+                {page.sections.map((sec) => {
+                  const isCollapsed = collapsedSections[sec.id];
 
-            return (
-              <div key={type} style={{ marginBottom: '14px' }}>
-                <div
-                  style={{
-                    fontSize: '11px',
-                    fontWeight: '600',
-                    color: '#374151',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.05em',
-                    marginBottom: '6px',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <span>{typeLabels[type] || type}</span>
-                  <span style={{ fontWeight: '400', color: '#6B7280' }}>
-                    avg: {avgDelta > 0 ? '+' : ''}{avgDelta.toFixed(0)}px
-                  </span>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  {items.map((m) => (
+                  return (
                     <div
-                      key={m.idx}
-                      onMouseEnter={() => {
-                        setHoveredIndex(m.idx);
-                        m.element.style.outline = '2px solid #F59E0B';
-                      }}
-                      onMouseLeave={() => {
-                        setHoveredIndex(null);
-                        m.element.style.outline = 'none';
-                      }}
+                      key={sec.id}
                       style={{
-                        padding: '8px 10px',
-                        background: getRowColor(m),
-                        border: `1px solid ${getTextColor(m)}`,
+                        marginBottom: '8px',
+                        border: '1px solid #D1D5DB',
                         borderRadius: '4px',
-                        fontSize: '10px',
-                        lineHeight: '1.5',
-                        color: getTextColor(m),
-                        cursor: 'pointer',
+                        background: '#FFFFFF',
                       }}
                     >
                       <div
+                        onClick={() => toggleSection(sec.id)}
                         style={{
+                          padding: '6px 10px',
+                          background: '#F3F4F6',
+                          fontSize: '11px',
+                          fontWeight: '600',
+                          color: '#374151',
+                          cursor: 'pointer',
                           display: 'flex',
                           justifyContent: 'space-between',
                           alignItems: 'center',
-                          marginBottom: '3px',
-                        }}
-                      >
-                        <span style={{ fontWeight: '500', maxWidth: '300px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                          {m.match ? '✓' : '✗'} {m.name}
-                        </span>
-                        <span style={{ fontFamily: 'monospace', fontSize: '9px', flexShrink: 0 }}>
-                          P{m.pageNumber}
-                        </span>
-                      </div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          fontSize: '9px',
-                          gap: '8px',
+                          userSelect: 'none',
                         }}
                       >
                         <span>
-                          Est: <strong>{m.estimatedPx}px</strong>
+                          {isCollapsed ? '►' : '▼'} 📦 {sec.name}
                         </span>
-                        <span>
-                          Act: <strong>{m.actualPx}px</strong>
+                        <span style={{ fontFamily: 'monospace', color: '#059669' }}>
+                          Total: {sec.totalActualPx}px <span style={{ color: '#6B7280', fontSize: '9px' }}>(pt:{sec.paddingTopPx} / pb:{sec.paddingBottomPx} / mb:{sec.marginBottomPx})</span>
                         </span>
                       </div>
-                      {!m.match && (
-                        <div style={{ marginTop: '2px', fontSize: '9px' }}>
-                          Δ: <strong>{m.deltaPx > 0 ? '+' : ''}{m.deltaPx}px ({m.percentError}%)</strong>
+
+                      {!isCollapsed && (
+                        <div style={{ padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          {sec.leafElements.map((leaf, idx) => (
+                            <div
+                              key={idx}
+                              onMouseEnter={() => (leaf.element.style.outline = '2px solid #F59E0B')}
+                              onMouseLeave={() => (leaf.element.style.outline = 'none')}
+                              style={{
+                                padding: '4px 8px',
+                                background: leaf.match ? '#ECFDF5' : '#FEF2F2',
+                                border: `1px solid ${leaf.match ? '#A7F3D0' : '#FCA5A5'}`,
+                                borderRadius: '3px',
+                                fontSize: '10px',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                color: leaf.match ? '#065F46' : '#991B1B',
+                              }}
+                            >
+                              <span>
+                                {leaf.match ? '✓' : '⚠️'} <strong>&lt;{leaf.type}&gt;</strong> {leaf.name}
+                              </span>
+                              <span style={{ fontFamily: 'monospace' }}>
+                                {leaf.actualPx}px <span style={{ opacity: 0.65 }}>(est: {leaf.estimatedPx}px)</span>
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
-                  ))}
-                </div>
+                  );
+                })}
+
+                {page.unsectionedLeafs.length > 0 && (
+                  <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #D1D5DB' }}>
+                    <div style={{ fontSize: '10px', fontWeight: '600', color: '#6B7280', marginBottom: '4px' }}>
+                      🔹 Root Elements (Outside Sections)
+                    </div>
+                    {page.unsectionedLeafs.map((leaf, idx) => (
+                      <div
+                        key={idx}
+                        onMouseEnter={() => (leaf.element.style.outline = '2px solid #F59E0B')}
+                        onMouseLeave={() => (leaf.element.style.outline = 'none')}
+                        style={{
+                          padding: '4px 8px',
+                          marginBottom: '4px',
+                          background: leaf.match ? '#ECFDF5' : '#FEF2F2',
+                          border: `1px solid ${leaf.match ? '#A7F3D0' : '#FCA5A5'}`,
+                          borderRadius: '3px',
+                          fontSize: '10px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          color: leaf.match ? '#065F46' : '#991B1B',
+                        }}
+                      >
+                        <span>
+                          {leaf.match ? '✓' : '⚠️'} <strong>&lt;{leaf.type}&gt;</strong> {leaf.name}
+                        </span>
+                        <span style={{ fontFamily: 'monospace' }}>
+                          {leaf.actualPx}px <span style={{ opacity: 0.65 }}>(est: {leaf.estimatedPx}px)</span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            );
-          })
-        )}
+            </div>
+          );
+        })}
       </div>
 
-      {/* Footer */}
-      {measurements.length > 0 && (
-        <div
+      <div
+        style={{
+          padding: '10px 12px',
+          background: '#F3F4F6',
+          borderTop: '1px solid #E5E7EB',
+          borderRadius: '0 0 8px 8px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+        }}
+      >
+        <span style={{ fontSize: '11px', color: '#6B7280' }}>
+          Tree structure auto-updates every 500ms
+        </span>
+        <button
+          type="button"
+          onClick={copyAsJSON}
           style={{
-            padding: '10px 12px',
-            background: '#F3F4F6',
-            borderTop: '1px solid #E5E7EB',
-            borderRadius: '0 0 8px 8px',
+            background: copied ? '#059669' : '#111827',
+            color: '#F9FAFB',
+            border: 'none',
+            padding: '5px 10px',
+            borderRadius: '4px',
+            cursor: 'pointer',
             fontSize: '11px',
-            color: '#6B7280',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
+            fontWeight: '500',
           }}
         >
-          <span>
-            {Math.round((matchCount / measurements.length) * 100)}% match •{' '}
-            {measurements.length} measured
-          </span>
-          <button
-            type="button"
-            onClick={exportData}
-            style={{
-              background: '#111827',
-              color: '#F9FAFB',
-              border: 'none',
-              padding: '4px 8px',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              fontSize: '10px',
-              fontWeight: '500',
-            }}
-          >
-            Export JSON
-          </button>
-        </div>
-      )}
+          {copied ? '✓ Copied JSON' : 'Copy Tree JSON'}
+        </button>
+      </div>
     </div>
   );
 }
